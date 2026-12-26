@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 5; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 6; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -176,29 +176,11 @@ jobs:
                   web = WebView(this)
                   web.setBackgroundColor(Color.BLACK)
                   web.fitsSystemWindows = true
-                  val frame = android.widget.FrameLayout(this)
-                  frame.setBackgroundColor(Color.BLACK)
-                  val spinner = android.widget.ProgressBar(this)
-                  frame.addView(web)
-                  frame.addView(spinner, android.widget.FrameLayout.LayoutParams(-2, -2, android.view.Gravity.CENTER))
-                  setContentView(frame)
-                  // pehle phone me saved page turant dikhao
-                  web.settings.cacheMode = android.webkit.WebSettings.LOAD_CACHE_ELSE_NETWORK
-                  var first = true
+                  setContentView(web)
                   web.settings.javaScriptEnabled = true
                   web.settings.domStorageEnabled = true
                   web.addJavascriptInterface(this, "AsikApp")
                   web.webViewClient = object : WebViewClient() {
-                      override fun onPageCommitVisible(view: WebView, url: String) {
-                          spinner.visibility = android.view.View.GONE
-                      }
-                      override fun onPageFinished(view: WebView, url: String) {
-                          if (!first) return
-                          first = false
-                          view.settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                          // agli baar ke liye naya page chupchap save karo
-                          view.evaluateJavascript("fetch(location.href,{cache:'reload'}).catch(function(){})", null)
-                      }
                       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                           if (request.url.host?.startsWith("hubstoryx.") == true) return false
                           try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) {}
