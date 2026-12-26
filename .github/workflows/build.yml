@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 3; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 4; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -96,6 +96,19 @@ jobs:
           class PlayerService : MediaSessionService() {
               private var session: MediaSession? = null
 
+              companion object {
+                  private var current: ExoPlayer? = null
+                  private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                  private val stop = Runnable { current?.pause() }
+
+                  // minutes: 0 = band, -1 = episode khatam hone par
+                  fun sleep(minutes: Int) {
+                      handler.removeCallbacks(stop)
+                      current?.pauseAtEndOfMediaItems = minutes == -1
+                      if (minutes > 0) handler.postDelayed(stop, minutes * 60000L)
+                  }
+              }
+
               override fun onCreate() {
                   super.onCreate()
                   val player = ExoPlayer.Builder(this)
@@ -103,6 +116,14 @@ jobs:
                       .setHandleAudioBecomingNoisy(true)
                       .setWakeMode(C.WAKE_MODE_NETWORK)
                       .build()
+                  current = player
+                  player.addListener(object : androidx.media3.common.Player.Listener {
+                      override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                          if (reason == androidx.media3.common.Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
+                              player.pauseAtEndOfMediaItems = false
+                          }
+                      }
+                  })
                   session = MediaSession.Builder(this, player).setCallback(object : MediaSession.Callback {
                       override fun onAddMediaItems(
                           mediaSession: MediaSession,
@@ -117,6 +138,8 @@ jobs:
               override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
 
               override fun onDestroy() {
+                  handler.removeCallbacks(stop)
+                  current = null
                   session?.run { player.release(); release() }
                   session = null
                   super.onDestroy()
@@ -213,6 +236,9 @@ jobs:
                       p.play()
                   }
               }
+
+              @JavascriptInterface
+              fun sleep(minutes: Int) = runOnUiThread { PlayerService.sleep(minutes) }
 
               @JavascriptInterface
               fun pause() = runOnUiThread { player?.pause() }
