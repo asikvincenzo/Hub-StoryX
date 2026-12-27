@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 6; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 7; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -74,6 +74,7 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
+              <activity android:name=".DownloadsActivity" android:exported="false"/>
               <service android:name=".PlayerService" android:exported="true" android:foregroundServiceType="mediaPlayback">
                 <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
               </service>
@@ -181,6 +182,10 @@ jobs:
                   web.settings.domStorageEnabled = true
                   web.addJavascriptInterface(this, "AsikApp")
                   web.webViewClient = object : WebViewClient() {
+                      override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
+                          // internet nahi: seedha downloads dikhao
+                          if (request.isForMainFrame) openDownloads()
+                      }
                       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                           if (request.url.host?.startsWith("hubstoryx.") == true) return false
                           try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) {}
@@ -216,12 +221,12 @@ jobs:
                       val key = list.getJSONObject(0).getString("src")
                       val src = list.getJSONObject(index).getString("src")
                       val now = p.currentMediaItem
-                      val same = now != null && now.requestMetadata.mediaUri.toString() == src
+                      val same = now != null && now.requestMetadata.mediaUri == (Downloads.local(this, src) ?: Uri.parse(src))
                       if (!same) {
                           val items = mutableListOf<MediaItem>()
                           for (i in 0 until list.length()) {
                               val t = list.getJSONObject(i)
-                              val uri = Uri.parse(t.getString("src"))
+                              val uri = Downloads.local(this, t.getString("src")) ?: Uri.parse(t.getString("src"))
                               items.add(MediaItem.Builder()
                                   .setMediaId(i.toString())
                                   .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
@@ -241,6 +246,17 @@ jobs:
               fun sleep(minutes: Int) = runOnUiThread { PlayerService.sleep(minutes) }
 
               @JavascriptInterface
+              fun download(src: String, title: String, story: String) = runOnUiThread { Downloads.add(this, src, title, story) }
+
+              @JavascriptInterface
+              fun openDownloads() = runOnUiThread { startActivity(Intent(this, DownloadsActivity::class.java)) }
+
+              override fun onNewIntent(intent: Intent) {
+                  super.onNewIntent(intent)
+                  if (intent.getBooleanExtra("home", false)) web.loadUrl("https://hubstoryx.blogspot.com/?m=1")
+              }
+
+              @JavascriptInterface
               fun pause() = runOnUiThread { player?.pause() }
 
               @JavascriptInterface
@@ -256,6 +272,177 @@ jobs:
                   player?.release()
                   player = null
                   web.destroy()
+                  super.onDestroy()
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/hubstoryx/player/Downloads.kt <<'EOF'
+          package com.hubstoryx.player
+
+          import android.app.Activity
+          import android.app.AlertDialog
+          import android.app.DownloadManager
+          import android.content.ComponentName
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.net.Uri
+          import android.os.Bundle
+          import android.widget.ArrayAdapter
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ListView
+          import android.widget.Toast
+          import androidx.media3.common.MediaItem
+          import androidx.media3.common.MediaMetadata
+          import androidx.media3.session.MediaController
+          import androidx.media3.session.SessionToken
+          import androidx.media3.ui.PlayerControlView
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.io.File
+
+          object Downloads {
+              private fun prefs(c: Context) = c.getSharedPreferences("dl", Context.MODE_PRIVATE)
+              private fun manager(c: Context) = c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+              private fun file(c: Context, o: JSONObject) = File(c.getExternalFilesDir("dl"), o.getString("file"))
+
+              fun all(c: Context): MutableList<JSONObject> {
+                  val a = JSONArray(prefs(c).getString("list", "[]"))
+                  return MutableList(a.length()) { a.getJSONObject(it) }
+              }
+
+              private fun save(c: Context, list: List<JSONObject>) =
+                  prefs(c).edit().putString("list", JSONArray(list).toString()).apply()
+
+              // 8 = poora, 16 = fail, 1/2/4 = chal raha hai, 0 = pata nahi
+              private fun status(c: Context, o: JSONObject): Int {
+                  manager(c).query(DownloadManager.Query().setFilterById(o.getLong("id"))).use {
+                      return if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else 0
+                  }
+              }
+
+              fun done(c: Context, o: JSONObject): Boolean {
+                  val s = status(c, o)
+                  return file(c, o).exists() && (s == 8 || s == 0)
+              }
+
+              fun local(c: Context, src: String): Uri? {
+                  val o = all(c).find { it.getString("src") == src } ?: return null
+                  return if (done(c, o)) Uri.fromFile(file(c, o)) else null
+              }
+
+              fun add(c: Context, src: String, title: String, story: String) {
+                  val list = all(c)
+                  val old = list.find { it.getString("src") == src }
+                  if (old != null) {
+                      val s = status(c, old)
+                      if (done(c, old)) return toast(c, "Pehle se download hai")
+                      if (s == 1 || s == 2 || s == 4) return toast(c, "Download ho raha hai")
+                      remove(c, old)
+                      list.removeAll { it.getString("src") == src }
+                  }
+                  val name = Integer.toHexString(src.hashCode()) + ".mp3"
+                  try {
+                      val request = DownloadManager.Request(Uri.parse(src))
+                          .setTitle(title).setDescription(story)
+                          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                          .setDestinationInExternalFilesDir(c, "dl", name)
+                      val id = manager(c).enqueue(request)
+                      list.add(JSONObject().put("src", src).put("title", title).put("story", story).put("file", name).put("id", id))
+                      save(c, list)
+                      toast(c, "Download shuru: " + title)
+                  } catch (e: Exception) {
+                      toast(c, "Download nahi hua")
+                  }
+              }
+
+              fun remove(c: Context, o: JSONObject) {
+                  manager(c).remove(o.getLong("id"))
+                  file(c, o).delete()
+                  save(c, all(c).filter { it.getString("src") != o.getString("src") })
+              }
+
+              private fun toast(c: Context, text: String) = Toast.makeText(c, text, Toast.LENGTH_SHORT).show()
+          }
+
+          class DownloadsActivity : Activity() {
+              private var player: MediaController? = null
+              private lateinit var listView: ListView
+              private var items = listOf<JSONObject>()
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  val site = Button(this)
+                  site.text = "Website kholo"
+                  site.setOnClickListener {
+                      startActivity(Intent(this, MainActivity::class.java).putExtra("home", true))
+                      finish()
+                  }
+                  listView = ListView(this)
+                  val controls = PlayerControlView(this)
+                  controls.showTimeoutMs = 0
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.fitsSystemWindows = true
+                  root.setBackgroundColor(Color.BLACK)
+                  root.addView(site)
+                  root.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
+                  root.addView(controls, LinearLayout.LayoutParams(-1, -2))
+                  setContentView(root)
+
+                  val token = SessionToken(this, ComponentName(this, PlayerService::class.java))
+                  val future = MediaController.Builder(this, token).buildAsync()
+                  future.addListener({
+                      player = future.get()
+                      controls.player = player
+                      controls.show()
+                  }, { task -> runOnUiThread(task) })
+
+                  listView.setOnItemClickListener { _, _, position, _ -> play(items[position]) }
+                  listView.setOnItemLongClickListener { _, _, position, _ ->
+                      AlertDialog.Builder(this).setMessage("Ye download hatana hai?")
+                          .setPositiveButton("Haan") { _, _ -> Downloads.remove(this, items[position]); refresh() }
+                          .setNegativeButton("Nahi", null).show()
+                      true
+                  }
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+              }
+
+              private fun refresh() {
+                  items = Downloads.all(this).sortedBy { it.getString("story") }
+                  val names = items.map {
+                      it.getString("story") + "\n" + it.getString("title") + if (Downloads.done(this, it)) "" else "  (abhi poora nahi)"
+                  }
+                  listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
+                      names.ifEmpty { listOf("Abhi koi download nahi hai") })
+                  listView.isEnabled = items.isNotEmpty()
+              }
+
+              private fun play(chosen: JSONObject) {
+                  val p = player ?: return
+                  val queue = items.filter { it.getString("story") == chosen.getString("story") && Downloads.done(this, it) }
+                  val start = queue.indexOfFirst { it.getString("src") == chosen.getString("src") }
+                  if (start < 0) return
+                  p.setMediaItems(queue.map {
+                      val uri = Downloads.local(this, it.getString("src"))!!
+                      MediaItem.Builder()
+                          .setMediaId(it.getString("src"))
+                          .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
+                          .setMediaMetadata(MediaMetadata.Builder().setTitle(it.getString("title")).setArtist(it.getString("story")).build())
+                          .build()
+                  }, start, 0L)
+                  p.prepare()
+                  p.play()
+              }
+
+              override fun onDestroy() {
+                  player?.release()
                   super.onDestroy()
               }
           }
