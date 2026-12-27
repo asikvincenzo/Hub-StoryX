@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 9; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 10; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -184,7 +184,10 @@ jobs:
                   web.webViewClient = object : WebViewClient() {
                       override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
                           // internet nahi: seedha downloads dikhao
-                          if (request.isForMainFrame) openDownloads()
+                          if (request.isForMainFrame) {
+                              startActivity(Intent(this@MainActivity, DownloadsActivity::class.java))
+                              finish()   // khali error page peeche na bache
+                          }
                       }
                       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                           if (request.url.host?.startsWith("hubstoryx.") == true) return false
@@ -433,6 +436,11 @@ jobs:
                   val heading = text(20f, Color.WHITE)
                   heading.text = "My Downloads"
                   heading.typeface = Typeface.DEFAULT_BOLD
+                  val logo = android.widget.ImageView(this)
+                  logo.setImageDrawable(applicationInfo.loadIcon(packageManager))
+                  val logoParams = LinearLayout.LayoutParams(px(40), px(40))
+                  logoParams.setMargins(0, 0, px(12), 0)
+                  header.addView(logo, logoParams)
                   header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
                   val site = text(14f, Color.WHITE)
                   site.text = "Website"
@@ -557,7 +565,19 @@ jobs:
                           }
                           val outer = LinearLayout(this@DownloadsActivity)
                           outer.setPadding(0, px(5), 0, px(5))
-                          outer.addView(box, LinearLayout.LayoutParams(-1, -2))
+                          if (o != null) {
+                              val icon = android.widget.ImageView(this@DownloadsActivity)
+                              icon.setImageDrawable(applicationInfo.loadIcon(packageManager))
+                              val line = LinearLayout(this@DownloadsActivity)
+                              line.gravity = Gravity.CENTER_VERTICAL
+                              line.setPadding(px(12), px(10), px(12), px(10))
+                              line.background = box.background
+                              box.background = null
+                              box.setPadding(px(12), 0, 0, 0)
+                              line.addView(icon, LinearLayout.LayoutParams(px(52), px(52)))
+                              line.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+                              outer.addView(line, LinearLayout.LayoutParams(-1, -2))
+                          } else outer.addView(box, LinearLayout.LayoutParams(-1, -2))
                           return outer
                       }
                   }
