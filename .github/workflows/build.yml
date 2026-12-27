@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 8; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 9; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -285,6 +285,14 @@ jobs:
 
           import android.app.Activity
           import android.app.AlertDialog
+          import android.widget.TextView
+          import android.widget.SeekBar
+          import android.view.ViewGroup
+          import android.view.View
+          import android.view.Gravity
+          import android.graphics.drawable.GradientDrawable
+          import android.graphics.Typeface
+          import android.content.res.ColorStateList
           import android.app.DownloadManager
           import android.content.ComponentName
           import android.content.Context
@@ -293,7 +301,6 @@ jobs:
           import android.net.Uri
           import android.os.Bundle
           import android.widget.ArrayAdapter
-          import android.widget.Button
           import android.widget.LinearLayout
           import android.widget.ListView
           import android.widget.Toast
@@ -301,7 +308,6 @@ jobs:
           import androidx.media3.common.MediaMetadata
           import androidx.media3.session.MediaController
           import androidx.media3.session.SessionToken
-          import androidx.media3.ui.PlayerControlView
           import org.json.JSONArray
           import org.json.JSONObject
           import java.io.File
@@ -387,33 +393,132 @@ jobs:
               private var player: MediaController? = null
               private lateinit var listView: ListView
               private var items = listOf<JSONObject>()
+              private val green = Color.rgb(56, 142, 60)
+              private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun shape(radius: Int, vararg colors: Int): GradientDrawable {
+                  val g = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                      if (colors.size == 1) intArrayOf(colors[0], colors[0]) else colors)
+                  g.cornerRadius = px(radius).toFloat()
+                  return g
+              }
+
+              private fun text(size: Float, color: Int): TextView {
+                  val t = TextView(this)
+                  t.textSize = size
+                  t.setTextColor(color)
+                  t.maxLines = 1
+                  t.ellipsize = android.text.TextUtils.TruncateAt.END
+                  return t
+              }
+
+              private fun button(label: String, size: Int, action: () -> Unit): TextView {
+                  val b = text(if (size > 50) 22f else 15f, Color.WHITE)
+                  b.text = label
+                  b.gravity = Gravity.CENTER
+                  b.setOnClickListener { action() }
+                  if (size > 50) b.background = shape(size / 2, Color.rgb(106, 171, 109), green)
+                  b.layoutParams = LinearLayout.LayoutParams(px(size), px(size))
+                  return b
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
-                  val site = Button(this)
-                  site.text = "Website kholo"
+                  window.statusBarColor = Color.rgb(35, 40, 38)
+
+                  val header = LinearLayout(this)
+                  header.gravity = Gravity.CENTER_VERTICAL
+                  header.setPadding(px(18), px(14), px(12), px(14))
+                  header.background = shape(22, Color.rgb(44, 50, 47), Color.rgb(32, 38, 35))
+                  val heading = text(20f, Color.WHITE)
+                  heading.text = "My Downloads"
+                  heading.typeface = Typeface.DEFAULT_BOLD
+                  header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+                  val site = text(14f, Color.WHITE)
+                  site.text = "Website"
+                  site.setPadding(px(16), px(8), px(16), px(8))
+                  site.background = shape(20, green)
                   site.setOnClickListener {
                       startActivity(Intent(this, MainActivity::class.java).putExtra("home", true))
                       finish()
                   }
+                  header.addView(site)
+
                   listView = ListView(this)
-                  val controls = PlayerControlView(this)
-                  controls.showTimeoutMs = 0
+                  listView.divider = null
+                  listView.setPadding(px(12), px(8), px(12), px(8))
+                  listView.clipToPadding = false
+
+                  val card = LinearLayout(this)
+                  card.orientation = LinearLayout.VERTICAL
+                  card.setPadding(px(18), px(14), px(18), px(10))
+                  card.background = shape(28, Color.rgb(44, 50, 47), Color.rgb(21, 25, 23), Color.rgb(38, 58, 40))
+                  val now = text(17f, Color.WHITE)
+                  now.typeface = Typeface.DEFAULT_BOLD
+                  val time = text(12f, Color.LTGRAY)
+                  val seek = SeekBar(this)
+                  seek.max = 1000
+                  seek.progressTintList = ColorStateList.valueOf(green)
+                  seek.thumbTintList = ColorStateList.valueOf(green)
+                  val row = LinearLayout(this)
+                  row.gravity = Gravity.CENTER
+                  val toggle = button("\u25B6", 64) { player?.run { if (isPlaying) pause() else { prepare(); play() } } }
+                  val controls = listOf(
+                      button("\u25C0\u25C0", 48) { player?.seekToPrevious() },
+                      button("-10", 48) { player?.run { seekTo(maxOf(0L, currentPosition - 10000)) } },
+                      toggle,
+                      button("+10", 48) { player?.run { seekTo(currentPosition + 10000) } },
+                      button("\u25B6\u25B6", 48) { player?.seekToNext() })
+                  for (b in controls) {
+                      val box = LinearLayout(this)
+                      box.gravity = Gravity.CENTER
+                      box.addView(b)
+                      row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
+                  }
+                  card.addView(now)
+                  card.addView(time)
+                  card.addView(seek, LinearLayout.LayoutParams(-1, px(32)))
+                  card.addView(row)
+                  card.visibility = View.GONE
+
                   val root = LinearLayout(this)
                   root.orientation = LinearLayout.VERTICAL
                   root.fitsSystemWindows = true
-                  root.setBackgroundColor(Color.BLACK)
-                  root.addView(site)
+                  root.background = shape(0, Color.rgb(184, 214, 190), Color.rgb(200, 221, 242), Color.rgb(224, 214, 240))
+                  root.addView(header)
                   root.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
-                  root.addView(controls, LinearLayout.LayoutParams(-1, -2))
+                  val cardParams = LinearLayout.LayoutParams(-1, -2)
+                  cardParams.setMargins(px(8), 0, px(8), px(8))
+                  root.addView(card, cardParams)
                   setContentView(root)
+
+                  seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {}
+                      override fun onStartTrackingTouch(s: SeekBar) {}
+                      override fun onStopTrackingTouch(s: SeekBar) {
+                          player?.run { if (duration > 0) seekTo(duration * s.progress / 1000) }
+                      }
+                  })
+
+                  fun clock(ms: Long) = String.format("%d:%02d", ms / 60000, ms / 1000 % 60)
+                  fun tick() {
+                      player?.let { p ->
+                          val item = p.currentMediaItem
+                          card.visibility = if (item == null) View.GONE else View.VISIBLE
+                          now.text = item?.mediaMetadata?.title ?: ""
+                          toggle.text = if (p.isPlaying) "\u275A\u275A" else "\u25B6"
+                          val length = maxOf(0L, p.duration)
+                          time.text = clock(p.currentPosition) + " / " + clock(length)
+                          if (!seek.isPressed && length > 0) seek.progress = (p.currentPosition * 1000 / length).toInt()
+                      }
+                      root.postDelayed({ tick() }, 500)
+                  }
 
                   val token = SessionToken(this, ComponentName(this, PlayerService::class.java))
                   val future = MediaController.Builder(this, token).buildAsync()
                   future.addListener({
                       player = future.get()
-                      controls.player = player
-                      controls.show()
+                      tick()
                   }, { task -> runOnUiThread(task) })
 
                   listView.setOnItemClickListener { _, _, position, _ -> play(items[position]) }
@@ -432,11 +537,30 @@ jobs:
 
               private fun refresh() {
                   items = Downloads.all(this).sortedBy { it.getString("story") }
-                  val names = items.map {
-                      it.getString("story") + "\n" + it.getString("title") + if (Downloads.done(this, it)) "" else "  (abhi poora nahi)"
+                  val names = items.map { it.getString("title") }.ifEmpty { listOf("Abhi koi download nahi hai") }
+                  listView.adapter = object : ArrayAdapter<String>(this, 0, names) {
+                      override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                          val box = LinearLayout(this@DownloadsActivity)
+                          box.orientation = LinearLayout.VERTICAL
+                          box.setPadding(px(18), px(14), px(18), px(14))
+                          box.background = shape(20, Color.argb(215, 255, 255, 255))
+                          val title = text(17f, Color.rgb(34, 34, 34))
+                          title.typeface = Typeface.DEFAULT_BOLD
+                          title.text = names[position]
+                          box.addView(title)
+                          val o = items.getOrNull(position)
+                          if (o != null) {
+                              val story = text(13f, green)
+                              story.text = o.getString("story") +
+                                  if (Downloads.done(this@DownloadsActivity, o)) "  \u2713" else "  (download ho raha hai)"
+                              box.addView(story)
+                          }
+                          val outer = LinearLayout(this@DownloadsActivity)
+                          outer.setPadding(0, px(5), 0, px(5))
+                          outer.addView(box, LinearLayout.LayoutParams(-1, -2))
+                          return outer
+                      }
                   }
-                  listView.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1,
-                      names.ifEmpty { listOf("Abhi koi download nahi hai") })
                   listView.isEnabled = items.isNotEmpty()
               }
 
