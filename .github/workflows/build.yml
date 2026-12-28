@@ -49,7 +49,7 @@ jobs:
           android {
             namespace 'com.hubstoryx.player'
             compileSdk 34
-            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 10; versionName '1.0' }
+            defaultConfig { applicationId 'com.hubstoryx.player'; minSdk 24; targetSdk 34; versionCode 12; versionName '1.0' }
             compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
             kotlinOptions { jvmTarget = '17' }
           }
@@ -74,7 +74,6 @@ jobs:
                   <category android:name="android.intent.category.LAUNCHER"/>
                 </intent-filter>
               </activity>
-              <activity android:name=".DownloadsActivity" android:exported="false"/>
               <service android:name=".PlayerService" android:exported="true" android:foregroundServiceType="mediaPlayback">
                 <intent-filter><action android:name="androidx.media3.session.MediaSessionService"/></intent-filter>
               </service>
@@ -182,13 +181,6 @@ jobs:
                   web.settings.domStorageEnabled = true
                   web.addJavascriptInterface(this, "AsikApp")
                   web.webViewClient = object : WebViewClient() {
-                      override fun onReceivedError(view: WebView, request: WebResourceRequest, error: android.webkit.WebResourceError) {
-                          // internet nahi: seedha downloads dikhao
-                          if (request.isForMainFrame) {
-                              startActivity(Intent(this@MainActivity, DownloadsActivity::class.java))
-                              finish()   // khali error page peeche na bache
-                          }
-                      }
                       override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                           if (request.url.host?.startsWith("hubstoryx.") == true) return false
                           try { startActivity(Intent(Intent.ACTION_VIEW, request.url)) } catch (e: Exception) {}
@@ -224,12 +216,12 @@ jobs:
                       val key = list.getJSONObject(0).getString("src")
                       val src = list.getJSONObject(index).getString("src")
                       val now = p.currentMediaItem
-                      val same = now != null && now.requestMetadata.mediaUri == (Downloads.local(this, src) ?: Uri.parse(src))
+                      val same = now != null && now.requestMetadata.mediaUri.toString() == src
                       if (!same) {
                           val items = mutableListOf<MediaItem>()
                           for (i in 0 until list.length()) {
                               val t = list.getJSONObject(i)
-                              val uri = Downloads.local(this, t.getString("src")) ?: Uri.parse(t.getString("src"))
+                              val uri = Uri.parse(t.getString("src"))
                               items.add(MediaItem.Builder()
                                   .setMediaId(i.toString())
                                   .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
@@ -249,20 +241,6 @@ jobs:
               fun sleep(minutes: Int) = runOnUiThread { PlayerService.sleep(minutes) }
 
               @JavascriptInterface
-              fun download(src: String, title: String, story: String) = runOnUiThread { Downloads.add(this, src, title, story) }
-
-              @JavascriptInterface
-              fun downloadState(src: String): Int = Downloads.progress(this, src)
-
-              @JavascriptInterface
-              fun openDownloads() = runOnUiThread { startActivity(Intent(this, DownloadsActivity::class.java)) }
-
-              override fun onNewIntent(intent: Intent) {
-                  super.onNewIntent(intent)
-                  if (intent.getBooleanExtra("home", false)) web.loadUrl("https://hubstoryx.blogspot.com/?m=1")
-              }
-
-              @JavascriptInterface
               fun pause() = runOnUiThread { player?.pause() }
 
               @JavascriptInterface
@@ -278,331 +256,6 @@ jobs:
                   player?.release()
                   player = null
                   web.destroy()
-                  super.onDestroy()
-              }
-          }
-          EOF
-
-          cat > app/src/main/java/com/hubstoryx/player/Downloads.kt <<'EOF'
-          package com.hubstoryx.player
-
-          import android.app.Activity
-          import android.app.AlertDialog
-          import android.widget.TextView
-          import android.widget.SeekBar
-          import android.view.ViewGroup
-          import android.view.View
-          import android.view.Gravity
-          import android.graphics.drawable.GradientDrawable
-          import android.graphics.Typeface
-          import android.content.res.ColorStateList
-          import android.app.DownloadManager
-          import android.content.ComponentName
-          import android.content.Context
-          import android.content.Intent
-          import android.graphics.Color
-          import android.net.Uri
-          import android.os.Bundle
-          import android.widget.ArrayAdapter
-          import android.widget.LinearLayout
-          import android.widget.ListView
-          import android.widget.Toast
-          import androidx.media3.common.MediaItem
-          import androidx.media3.common.MediaMetadata
-          import androidx.media3.session.MediaController
-          import androidx.media3.session.SessionToken
-          import org.json.JSONArray
-          import org.json.JSONObject
-          import java.io.File
-
-          object Downloads {
-              private fun prefs(c: Context) = c.getSharedPreferences("dl", Context.MODE_PRIVATE)
-              private fun manager(c: Context) = c.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-              private fun file(c: Context, o: JSONObject) = File(c.getExternalFilesDir("dl"), o.getString("file"))
-
-              fun all(c: Context): MutableList<JSONObject> {
-                  val a = JSONArray(prefs(c).getString("list", "[]"))
-                  return MutableList(a.length()) { a.getJSONObject(it) }
-              }
-
-              private fun save(c: Context, list: List<JSONObject>) =
-                  prefs(c).edit().putString("list", JSONArray(list).toString()).apply()
-
-              // 8 = poora, 16 = fail, 1/2/4 = chal raha hai, 0 = pata nahi
-              private fun status(c: Context, o: JSONObject): Int {
-                  manager(c).query(DownloadManager.Query().setFilterById(o.getLong("id"))).use {
-                      return if (it.moveToFirst()) it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) else 0
-                  }
-              }
-
-              fun done(c: Context, o: JSONObject): Boolean {
-                  val s = status(c, o)
-                  return file(c, o).exists() && (s == 8 || s == 0)
-              }
-
-              fun progress(c: Context, src: String): Int {
-                  val o = all(c).find { it.getString("src") == src } ?: return -1
-                  if (done(c, o)) return 100
-                  return manager(c).query(DownloadManager.Query().setFilterById(o.getLong("id"))).use {
-                      if (!it.moveToFirst() || it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) == 16) -1
-                      else {
-                      val got = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                      val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                      if (total > 0) (got * 100 / total).toInt().coerceIn(0, 99) else 0
-                      }
-                  }
-              }
-
-              fun local(c: Context, src: String): Uri? {
-                  val o = all(c).find { it.getString("src") == src } ?: return null
-                  return if (done(c, o)) Uri.fromFile(file(c, o)) else null
-              }
-
-              fun add(c: Context, src: String, title: String, story: String) {
-                  val list = all(c)
-                  val old = list.find { it.getString("src") == src }
-                  if (old != null) {
-                      val s = status(c, old)
-                      if (done(c, old)) return toast(c, "Pehle se download hai")
-                      if (s == 1 || s == 2 || s == 4) return toast(c, "Download ho raha hai")
-                      remove(c, old)
-                      list.removeAll { it.getString("src") == src }
-                  }
-                  val name = Integer.toHexString(src.hashCode()) + ".mp3"
-                  try {
-                      val request = DownloadManager.Request(Uri.parse(src))
-                          .setTitle(title).setDescription(story)
-                          .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                          .setDestinationInExternalFilesDir(c, "dl", name)
-                      val id = manager(c).enqueue(request)
-                      list.add(JSONObject().put("src", src).put("title", title).put("story", story).put("file", name).put("id", id))
-                      save(c, list)
-                      toast(c, "Download shuru: " + title)
-                  } catch (e: Exception) {
-                      toast(c, "Download nahi hua")
-                  }
-              }
-
-              fun remove(c: Context, o: JSONObject) {
-                  manager(c).remove(o.getLong("id"))
-                  file(c, o).delete()
-                  save(c, all(c).filter { it.getString("src") != o.getString("src") })
-              }
-
-              private fun toast(c: Context, text: String) = Toast.makeText(c, text, Toast.LENGTH_SHORT).show()
-          }
-
-          class DownloadsActivity : Activity() {
-              private var player: MediaController? = null
-              private lateinit var listView: ListView
-              private var items = listOf<JSONObject>()
-              private val green = Color.rgb(56, 142, 60)
-              private fun px(v: Int) = (v * resources.displayMetrics.density).toInt()
-
-              private fun shape(radius: Int, vararg colors: Int): GradientDrawable {
-                  val g = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-                      if (colors.size == 1) intArrayOf(colors[0], colors[0]) else colors)
-                  g.cornerRadius = px(radius).toFloat()
-                  return g
-              }
-
-              private fun text(size: Float, color: Int): TextView {
-                  val t = TextView(this)
-                  t.textSize = size
-                  t.setTextColor(color)
-                  t.maxLines = 1
-                  t.ellipsize = android.text.TextUtils.TruncateAt.END
-                  return t
-              }
-
-              private fun button(label: String, size: Int, action: () -> Unit): TextView {
-                  val b = text(if (size > 50) 22f else 15f, Color.WHITE)
-                  b.text = label
-                  b.gravity = Gravity.CENTER
-                  b.setOnClickListener { action() }
-                  if (size > 50) b.background = shape(size / 2, Color.rgb(106, 171, 109), green)
-                  b.layoutParams = LinearLayout.LayoutParams(px(size), px(size))
-                  return b
-              }
-
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  window.statusBarColor = Color.rgb(35, 40, 38)
-
-                  val header = LinearLayout(this)
-                  header.gravity = Gravity.CENTER_VERTICAL
-                  header.setPadding(px(18), px(14), px(12), px(14))
-                  header.background = shape(22, Color.rgb(44, 50, 47), Color.rgb(32, 38, 35))
-                  val heading = text(20f, Color.WHITE)
-                  heading.text = "My Downloads"
-                  heading.typeface = Typeface.DEFAULT_BOLD
-                  val logo = android.widget.ImageView(this)
-                  logo.setImageDrawable(applicationInfo.loadIcon(packageManager))
-                  val logoParams = LinearLayout.LayoutParams(px(40), px(40))
-                  logoParams.setMargins(0, 0, px(12), 0)
-                  header.addView(logo, logoParams)
-                  header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
-                  val site = text(14f, Color.WHITE)
-                  site.text = "Website"
-                  site.setPadding(px(16), px(8), px(16), px(8))
-                  site.background = shape(20, green)
-                  site.setOnClickListener {
-                      startActivity(Intent(this, MainActivity::class.java).putExtra("home", true))
-                      finish()
-                  }
-                  header.addView(site)
-
-                  listView = ListView(this)
-                  listView.divider = null
-                  listView.setPadding(px(12), px(8), px(12), px(8))
-                  listView.clipToPadding = false
-
-                  val card = LinearLayout(this)
-                  card.orientation = LinearLayout.VERTICAL
-                  card.setPadding(px(18), px(14), px(18), px(10))
-                  card.background = shape(28, Color.rgb(44, 50, 47), Color.rgb(21, 25, 23), Color.rgb(38, 58, 40))
-                  val now = text(17f, Color.WHITE)
-                  now.typeface = Typeface.DEFAULT_BOLD
-                  val time = text(12f, Color.LTGRAY)
-                  val seek = SeekBar(this)
-                  seek.max = 1000
-                  seek.progressTintList = ColorStateList.valueOf(green)
-                  seek.thumbTintList = ColorStateList.valueOf(green)
-                  val row = LinearLayout(this)
-                  row.gravity = Gravity.CENTER
-                  val toggle = button("\u25B6", 64) { player?.run { if (isPlaying) pause() else { prepare(); play() } } }
-                  val controls = listOf(
-                      button("\u25C0\u25C0", 48) { player?.seekToPrevious() },
-                      button("-10", 48) { player?.run { seekTo(maxOf(0L, currentPosition - 10000)) } },
-                      toggle,
-                      button("+10", 48) { player?.run { seekTo(currentPosition + 10000) } },
-                      button("\u25B6\u25B6", 48) { player?.seekToNext() })
-                  for (b in controls) {
-                      val box = LinearLayout(this)
-                      box.gravity = Gravity.CENTER
-                      box.addView(b)
-                      row.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
-                  }
-                  card.addView(now)
-                  card.addView(time)
-                  card.addView(seek, LinearLayout.LayoutParams(-1, px(32)))
-                  card.addView(row)
-                  card.visibility = View.GONE
-
-                  val root = LinearLayout(this)
-                  root.orientation = LinearLayout.VERTICAL
-                  root.fitsSystemWindows = true
-                  root.background = shape(0, Color.rgb(184, 214, 190), Color.rgb(200, 221, 242), Color.rgb(224, 214, 240))
-                  root.addView(header)
-                  root.addView(listView, LinearLayout.LayoutParams(-1, 0, 1f))
-                  val cardParams = LinearLayout.LayoutParams(-1, -2)
-                  cardParams.setMargins(px(8), 0, px(8), px(8))
-                  root.addView(card, cardParams)
-                  setContentView(root)
-
-                  seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                      override fun onProgressChanged(s: SeekBar, p: Int, fromUser: Boolean) {}
-                      override fun onStartTrackingTouch(s: SeekBar) {}
-                      override fun onStopTrackingTouch(s: SeekBar) {
-                          player?.run { if (duration > 0) seekTo(duration * s.progress / 1000) }
-                      }
-                  })
-
-                  fun clock(ms: Long) = String.format("%d:%02d", ms / 60000, ms / 1000 % 60)
-                  fun tick() {
-                      player?.let { p ->
-                          val item = p.currentMediaItem
-                          card.visibility = if (item == null) View.GONE else View.VISIBLE
-                          now.text = item?.mediaMetadata?.title ?: ""
-                          toggle.text = if (p.isPlaying) "\u275A\u275A" else "\u25B6"
-                          val length = maxOf(0L, p.duration)
-                          time.text = clock(p.currentPosition) + " / " + clock(length)
-                          if (!seek.isPressed && length > 0) seek.progress = (p.currentPosition * 1000 / length).toInt()
-                      }
-                      root.postDelayed({ tick() }, 500)
-                  }
-
-                  val token = SessionToken(this, ComponentName(this, PlayerService::class.java))
-                  val future = MediaController.Builder(this, token).buildAsync()
-                  future.addListener({
-                      player = future.get()
-                      tick()
-                  }, { task -> runOnUiThread(task) })
-
-                  listView.setOnItemClickListener { _, _, position, _ -> play(items[position]) }
-                  listView.setOnItemLongClickListener { _, _, position, _ ->
-                      AlertDialog.Builder(this).setMessage("Ye download hatana hai?")
-                          .setPositiveButton("Haan") { _, _ -> Downloads.remove(this, items[position]); refresh() }
-                          .setNegativeButton("Nahi", null).show()
-                      true
-                  }
-              }
-
-              override fun onResume() {
-                  super.onResume()
-                  refresh()
-              }
-
-              private fun refresh() {
-                  items = Downloads.all(this).sortedBy { it.getString("story") }
-                  val names = items.map { it.getString("title") }.ifEmpty { listOf("Abhi koi download nahi hai") }
-                  listView.adapter = object : ArrayAdapter<String>(this, 0, names) {
-                      override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-                          val box = LinearLayout(this@DownloadsActivity)
-                          box.orientation = LinearLayout.VERTICAL
-                          box.setPadding(px(18), px(14), px(18), px(14))
-                          box.background = shape(20, Color.argb(215, 255, 255, 255))
-                          val title = text(17f, Color.rgb(34, 34, 34))
-                          title.typeface = Typeface.DEFAULT_BOLD
-                          title.text = names[position]
-                          box.addView(title)
-                          val o = items.getOrNull(position)
-                          if (o != null) {
-                              val story = text(13f, green)
-                              story.text = o.getString("story") +
-                                  if (Downloads.done(this@DownloadsActivity, o)) "  \u2713" else "  (download ho raha hai)"
-                              box.addView(story)
-                          }
-                          val outer = LinearLayout(this@DownloadsActivity)
-                          outer.setPadding(0, px(5), 0, px(5))
-                          if (o != null) {
-                              val icon = android.widget.ImageView(this@DownloadsActivity)
-                              icon.setImageDrawable(applicationInfo.loadIcon(packageManager))
-                              val line = LinearLayout(this@DownloadsActivity)
-                              line.gravity = Gravity.CENTER_VERTICAL
-                              line.setPadding(px(12), px(10), px(12), px(10))
-                              line.background = box.background
-                              box.background = null
-                              box.setPadding(px(12), 0, 0, 0)
-                              line.addView(icon, LinearLayout.LayoutParams(px(52), px(52)))
-                              line.addView(box, LinearLayout.LayoutParams(0, -2, 1f))
-                              outer.addView(line, LinearLayout.LayoutParams(-1, -2))
-                          } else outer.addView(box, LinearLayout.LayoutParams(-1, -2))
-                          return outer
-                      }
-                  }
-                  listView.isEnabled = items.isNotEmpty()
-              }
-
-              private fun play(chosen: JSONObject) {
-                  val p = player ?: return
-                  val queue = items.filter { it.getString("story") == chosen.getString("story") && Downloads.done(this, it) }
-                  val start = queue.indexOfFirst { it.getString("src") == chosen.getString("src") }
-                  if (start < 0) return
-                  p.setMediaItems(queue.map {
-                      val uri = Downloads.local(this, it.getString("src"))!!
-                      MediaItem.Builder()
-                          .setMediaId(it.getString("src"))
-                          .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
-                          .setMediaMetadata(MediaMetadata.Builder().setTitle(it.getString("title")).setArtist(it.getString("story")).build())
-                          .build()
-                  }, start, 0L)
-                  p.prepare()
-                  p.play()
-              }
-
-              override fun onDestroy() {
-                  player?.release()
                   super.onDestroy()
               }
           }
