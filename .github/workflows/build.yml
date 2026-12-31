@@ -208,6 +208,11 @@ jobs:
                   web.postDelayed({ tick() }, 1000)
               }
 
+              @Volatile private var art = ""
+
+              @JavascriptInterface
+              fun cover(url: String) { art = if (url.startsWith("//")) "https:" + url else url }
+
               @JavascriptInterface
               fun play(json: String, index: Int, ms: Int, story: String, loop: Boolean) = runOnUiThread {
                   val p = player
@@ -225,7 +230,8 @@ jobs:
                               items.add(MediaItem.Builder()
                                   .setMediaId(i.toString())
                                   .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(uri).build())
-                                  .setMediaMetadata(MediaMetadata.Builder().setTitle(t.getString("title")).setArtist(story).setAlbumTitle(key).build())
+                                  .setMediaMetadata(MediaMetadata.Builder().setTitle(t.getString("title")).setArtist(story).setAlbumTitle(key)
+                                      .setArtworkUri(if (art.startsWith("http")) Uri.parse(art) else null).build())
                                   .build())
                           }
                           p.setMediaItems(items, index, ms.toLong())
